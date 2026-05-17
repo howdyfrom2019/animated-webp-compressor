@@ -76,8 +76,10 @@ export async function POST(request: Request) {
         delay: metadata.delay
       })
       .toBuffer();
+    const responseBody = new ArrayBuffer(output.byteLength);
+    new Uint8Array(responseBody).set(output);
 
-    return new Response(output, {
+    return new Response(responseBody, {
       headers: {
         "Content-Type": "image/webp",
         "Content-Disposition": `attachment; filename="${encodeURIComponent(cleanName(file.name))}"`,

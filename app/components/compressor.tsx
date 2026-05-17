@@ -161,7 +161,8 @@ export function Compressor() {
     const nextResults: Result[] = [];
 
     try {
-      for (const [index, file] of files.entries()) {
+      for (let index = 0; index < files.length; index += 1) {
+        const file = files[index];
         setProgress(`${index + 1}/${files.length} 처리 중: ${file.name}`);
         const nextResult = await compressFile(file);
         nextResults.push(nextResult);
