@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { del, put } from "@vercel/blob";
 import sharp from "sharp";
 
 export const runtime = "nodejs";
@@ -6,7 +7,19 @@ export const maxDuration = 60;
 
 const MAX_FILE_SIZE = 80 * 1024 * 1024;
 
-function asNumber(value: FormDataEntryValue | null, fallback: number) {
+type CompressRequest = {
+  sourceUrl?: string;
+  fileName?: string;
+  originalSize?: number;
+  quality?: number;
+  effort?: number;
+  resizePercent?: number;
+  lossless?: boolean;
+  smartSubsample?: boolean;
+  stripMetadata?: boolean;
+};
+
+function asNumber(value: unknown, fallback: number) {
   const next = Number(value);
   return Number.isFinite(next) ? next : fallback;
 }
@@ -20,31 +33,52 @@ function cleanName(name: string) {
   return `${withoutExtension || "compressed"}-compressed.webp`;
 }
 
-export async function POST(request: Request) {
+function isAllowedBlobUrl(value: string) {
   try {
-    const form = await request.formData();
-    const file = form.get("file");
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname.endsWith(".blob.vercel-storage.com");
+  } catch {
+    return false;
+  }
+}
 
-    if (!(file instanceof File)) {
-      return NextResponse.json({ error: "WebP 파일을 업로드해주세요." }, { status: 400 });
+export async function POST(request: Request) {
+  let uploadedSourceUrl = "";
+
+  try {
+    const body = (await request.json()) as CompressRequest;
+    const sourceUrl = body.sourceUrl ?? "";
+    const fileName = body.fileName ?? "upload.webp";
+    const originalSize = body.originalSize ?? 0;
+
+    if (!sourceUrl || !isAllowedBlobUrl(sourceUrl)) {
+      return NextResponse.json({ error: "Vercel Blob에 업로드된 WebP URL만 처리할 수 있습니다." }, { status: 400 });
     }
 
-    if (!file.type.includes("webp") && !file.name.toLowerCase().endsWith(".webp")) {
+    if (!fileName.toLowerCase().endsWith(".webp")) {
       return NextResponse.json({ error: "animated WebP 또는 WebP 파일만 처리할 수 있습니다." }, { status: 400 });
     }
 
-    if (file.size > MAX_FILE_SIZE) {
+    uploadedSourceUrl = sourceUrl;
+
+    if (originalSize > MAX_FILE_SIZE) {
       return NextResponse.json({ error: "80MB 이하의 파일만 업로드할 수 있습니다." }, { status: 413 });
     }
 
-    const quality = clamp(Math.round(asNumber(form.get("quality"), 70)), 1, 100);
-    const effort = clamp(Math.round(asNumber(form.get("effort"), 4)), 0, 6);
-    const resizePercent = clamp(Math.round(asNumber(form.get("resizePercent"), 100)), 10, 100);
-    const lossless = form.get("lossless") === "true";
-    const smartSubsample = form.get("smartSubsample") === "true";
-    const stripMetadata = form.get("stripMetadata") !== "false";
+    const quality = clamp(Math.round(asNumber(body.quality ?? null, 70)), 1, 100);
+    const effort = clamp(Math.round(asNumber(body.effort ?? null, 4)), 0, 6);
+    const resizePercent = clamp(Math.round(asNumber(body.resizePercent ?? null, 100)), 10, 100);
+    const lossless = body.lossless === true;
+    const smartSubsample = body.smartSubsample === true;
+    const stripMetadata = body.stripMetadata !== false;
 
-    const input = Buffer.from(await file.arrayBuffer());
+    const sourceResponse = await fetch(sourceUrl);
+
+    if (!sourceResponse.ok) {
+      return NextResponse.json({ error: "업로드된 WebP 파일을 불러올 수 없습니다." }, { status: 400 });
+    }
+
+    const input = Buffer.from(await sourceResponse.arrayBuffer());
     const image = sharp(input, {
       animated: true,
       limitInputPixels: false
@@ -76,22 +110,29 @@ export async function POST(request: Request) {
         delay: metadata.delay
       })
       .toBuffer();
-    const responseBody = new ArrayBuffer(output.byteLength);
-    new Uint8Array(responseBody).set(output);
 
-    return new Response(responseBody, {
-      headers: {
-        "Content-Type": "image/webp",
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(cleanName(file.name))}"`,
-        "X-Original-Size": String(file.size),
-        "X-Compressed-Size": String(output.byteLength),
-        "X-Frame-Count": String(metadata.pages ?? 1),
-        "X-Image-Width": String(metadata.width ?? ""),
-        "X-Image-Height": String(metadata.pageHeight ?? metadata.height ?? "")
-      }
+    const name = cleanName(fileName);
+    const blob = await put(`compressed/${name}`, output, {
+      access: "public",
+      addRandomSuffix: true,
+      contentType: "image/webp",
+      multipart: output.byteLength > 4 * 1024 * 1024
+    });
+
+    return NextResponse.json({
+      url: blob.downloadUrl ?? blob.url,
+      name,
+      size: output.byteLength,
+      frames: String(metadata.pages ?? 1),
+      width: String(metadata.width ?? ""),
+      height: String(metadata.pageHeight ?? metadata.height ?? "")
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "압축 중 문제가 발생했습니다.";
     return NextResponse.json({ error: message }, { status: 500 });
+  } finally {
+    if (uploadedSourceUrl) {
+      await del(uploadedSourceUrl).catch(() => undefined);
+    }
   }
 }

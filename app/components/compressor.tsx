@@ -1,6 +1,7 @@
 "use client";
 
 import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { upload } from "@vercel/blob/client";
 import {
   CheckCircle2,
   Download,
@@ -81,7 +82,11 @@ export function Compressor() {
 
   function clearResults() {
     setResults((current) => {
-      current.forEach((result) => URL.revokeObjectURL(result.url));
+      current.forEach((result) => {
+        if (result.url.startsWith("blob:")) {
+          URL.revokeObjectURL(result.url);
+        }
+      });
       return [];
     });
   }
@@ -115,37 +120,50 @@ export function Compressor() {
   }
 
   async function compressFile(file: File) {
-    const form = new FormData();
-    form.append("file", file);
-    form.append("quality", String(quality));
-    form.append("effort", String(effort));
-    form.append("resizePercent", String(resizePercent));
-    form.append("lossless", String(lossless));
-    form.append("smartSubsample", String(smartSubsample));
-    form.append("stripMetadata", String(stripMetadata));
+    const source = await upload(`uploads/${file.name}`, file, {
+      access: "public",
+      contentType: file.type || "image/webp",
+      handleUploadUrl: "/api/upload",
+      multipart: file.size > 4 * 1024 * 1024,
+      onUploadProgress: ({ percentage }) => {
+        setProgress(`업로드 중: ${file.name} ${Math.round(percentage)}%`);
+      }
+    });
 
     const response = await fetch("/api/compress", {
       method: "POST",
-      body: form
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        sourceUrl: source.url,
+        fileName: file.name,
+        originalSize: file.size,
+        quality,
+        effort,
+        resizePercent,
+        lossless,
+        smartSubsample,
+        stripMetadata
+      })
     });
 
+    const data = await response.json().catch(() => null);
+
     if (!response.ok) {
-      const data = await response.json().catch(() => null);
       throw new Error(data?.error ?? `${file.name} 압축에 실패했습니다.`);
     }
-
-    const blob = await response.blob();
 
     return {
       id: fileId(file),
       originalName: file.name,
       originalSize: file.size,
-      url: URL.createObjectURL(blob),
-      name: resultName(file),
-      size: blob.size,
-      frames: response.headers.get("X-Frame-Count") ?? "1",
-      width: response.headers.get("X-Image-Width") ?? "",
-      height: response.headers.get("X-Image-Height") ?? ""
+      url: data.url,
+      name: data.name ?? resultName(file),
+      size: data.size,
+      frames: data.frames ?? "1",
+      width: data.width ?? "",
+      height: data.height ?? ""
     };
   }
 
